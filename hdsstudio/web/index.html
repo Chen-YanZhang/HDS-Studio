@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="hds-token" content="{{token}}">
+<title>HDS Studio</title>
+<link rel="stylesheet" href="/web/app.css?v={{v}}">
+</head>
+<body>
+<div id="app">
+<header>
+  <div class="brand">HDS Studio <small id="ver"></small></div>
+  <div class="conn" id="conn"><span class="dot"></span><span id="connTxt">正在连接后端...</span></div>
+  <div class="tabs" id="wsTabs">
+    <button data-ws="scope" class="active">SCOPE</button><button data-ws="dmm">DMM</button><button data-ws="rec">RECORD</button><button data-ws="files">FILES</button><button data-ws="scpi">SCPI</button>
+  </div>
+  <div class="runbar">
+    <button class="btn run" id="btnRun">▶ RUN</button><button class="btn" id="btnAuto">AUTO</button>
+    <button class="btn" id="btnShot" title="当前 PC 波形画面导出 JPG(不是仪器 LCD 截图)">📷 截屏</button><button class="btn" id="btnPng" title="PC 端波形区导出 PNG">PNG</button><button class="btn" id="btnCsv" title="当前帧全部采样导出 CSV">CSV</button><button class="btn" id="btnHelp" title="示波器使用指南 (F1)">帮助</button><button class="btn" id="btnLanguage" title="切换到英语">中/EN</button>
+    <button class="btn" id="btnTheme" title="白天 / 夜晚">☾ 夜晚</button>
+    <span class="zoomgrp"><button class="btn" id="btnZoomOut" title="界面缩小">A−</button><button class="btn" id="btnZoomAuto" title="自适应窗口大小">自动</button><button class="btn" id="btnZoomIn" title="界面放大">A+</button></span>
+  </div>
+</header>
+
+<section class="ws active" id="ws-scope">
+  <div class="plotwrap">
+    <div class="overview" id="overview" hidden><span class="lbl" id="ovLbl">记录概览</span><div class="win"></div></div>
+    <canvas id="plot"></canvas>
+    <div class="statusline" id="statusline"></div>
+  </div>
+  <div class="rail" id="rail"></div>
+  <div class="dock">
+    <div class="dtabs" id="dtabs"><button data-d="meas" class="active">MEASURE</button><button data-d="cur">CURSORS</button><button data-d="fft">FFT</button><button data-d="math">MATH</button><button data-d="ref">REF</button><button data-d="log">LOGGER</button><button data-d="decode">DECODE</button></div>
+    <div class="dpane active" id="d-meas"></div>
+    <div class="dpane" id="d-cur"></div>
+    <div class="dpane" id="d-fft"><canvas id="fft" style="width:100%;height:230px;display:block"></canvas></div>
+    <div class="dpane" id="d-math"></div>
+    <div class="dpane" id="d-ref"></div>
+    <div class="dpane" id="d-log"></div>
+    <div class="dpane" id="d-decode"></div>
+  </div>
+</section>
+
+<section class="ws" id="ws-dmm">
+  <div class="dmm-main">
+    <div class="lcd"><span class="val" id="dmmVal">—</span><span class="unit" id="dmmUnit"></span>
+      <div class="mode" id="dmmMode">:DMM:MEAS? · 2 次/s<br><span class="mu">切到此页即开始轮询</span></div></div>
+    <div class="bar"><i id="dmmBar" style="width:0%"></i></div>
+    <div class="modes" id="dmmModes">
+      <button class="btn" data-f="VOLTage:DC">V ⎓</button><button class="btn" data-f="VOLTage:AC">V ~</button><button class="btn" data-f="CURRent:DC">A ⎓</button><button class="btn" data-f="CURRent:AC">A ~</button>
+      <button class="btn" data-f="RESistance">Ω</button><button class="btn" data-f="CONTinuity">⏚ 通断</button><button class="btn" data-f="DIODe">▷| 二极管</button><button class="btn" data-f="CAPacitance">⊣⊢ 电容</button>
+    </div>
+    <div class="row" style="gap:8px"><button class="btn" id="dmmAuto">AUTO 量程</button><button class="btn" id="dmmRange">下一量程</button><button class="btn" id="dmmRel">REL △</button><button class="btn" id="dmmClear">清零统计</button><span class="hint" style="margin-left:auto" id="dmmStat"></span></div>
+    <div id="dmmRangeState" role="status"></div>
+    <canvas id="trend"></canvas>
+  </div>
+  <div class="rail"><div class="card"><h4>统计(本次会话)</h4><table class="meas" id="dmmTable"><tr><th>MAX</th><td>—</td></tr><tr><th>MIN</th><td>—</td></tr><tr><th>AVG</th><td>—</td></tr><tr><th>样本</th><td>0</td></tr></table></div>
+  <p class="hint">读数由后端 <code>:DMM:MEAS?</code> 轮询;功能/量程按钮直接下发 SCPI。要记录到 CSV,用 LOGGER 面板选 DMM 作为源。</p></div>
+</section>
+
+<section class="ws" id="ws-rec"><div id="recordWorkspace" class="library-workspace"></div></section>
+<section class="ws" id="ws-files"><div id="filesWorkspace" class="library-workspace"></div></section>
+<section class="ws" id="ws-scpi">
+  <div style="display:flex;flex-direction:column;min-height:0">
+    <div class="term" id="term" style="flex:1"><span class="mu"># SCPI 控制台 — 以 ? 结尾的命令显示返回;其余只发送。↑↓ 历史</span>
+</div>
+    <div class="scpi-in"><input id="scpiIn" placeholder="*IDN?" autocomplete="off" spellcheck="false"><button class="btn" id="scpiSend">发送</button><button class="btn" id="scpiClear">清屏</button></div>
+  </div>
+  <div class="cmdlist" id="cmdlist"></div>
+</section>
+</div>
+<div class="wm" id="wm" hidden></div>
+<div id="toast" hidden></div>
+<script src="/web/i18n.js?v={{v}}"></script>
+<script src="/web/cursor-snap.js?v={{v}}"></script>
+<script src="/web/latest-controls.js?v={{v}}"></script>
+<script src="/web/app.js?v={{v}}"></script>
+<script src="/web/record-files.js?v={{v}}"></script>
+<script src="/web/logic-analysis.js?v={{v}}"></script>
+<script src="/web/workspace.js?v={{v}}"></script>
+<script src="/web/help-en.js?v={{v}}"></script>
+<script src="/web/help.js?v={{v}}"></script>
+</body>
+</html>

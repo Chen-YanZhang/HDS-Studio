@@ -1,0 +1,19 @@
+# Python virtual & embedded environments
+.venv/
+venv/
+ENV/
+.runtime-python/
+
+# Python bytecode & caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Local runtime recordings & temporary data
+data/
+dev-data/
+*.log
+*.tmp
