@@ -2,6 +2,7 @@
 *.bin binary
 *.dll binary
 *.exe binary
+*.png binary
 *.sys binary
 *.7z binary
 *.sfx binary

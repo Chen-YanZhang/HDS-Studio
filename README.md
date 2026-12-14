@@ -4,6 +4,9 @@
 
 项目采用 **Python 协议与本地服务后端**（`pyusb` USB Bulk / LAN TCP SCPI + `aiohttp` HTTP/WebSocket + SQLite WAL 后台录制）与 **Web Canvas 前端** 架构，可在独立桌面应用窗口（Edge / Chrome `--app` 模式）或常规浏览器标签页中运行，提供实时波形显示、测量分析、数字万用表监控、后台帧录制与离线回放以及交互式 SCPI 调试功能。
 
+![HDS Studio 示波器界面](docs/screenshot-scope.png)
+*SCOPE 示波器工作区界面预览（模拟器模式示例）*
+
 ---
 
 ## 机型兼容性说明
@@ -121,6 +124,7 @@ HDS-Studio/
 │   ├── sim.py                      # 进程内 HDS242 协议模拟器
 │   ├── lib/                        # libusb0.dll 与对应许可文件
 │   └── web/                        # Web Canvas 前端资源（HTML/CSS/JS）
+├── docs/                           # 界面预览图
 ├── start-usb.cmd                   # USB 模式启动脚本
 ├── start-sim.cmd                   # 模拟器模式启动脚本
 ├── start-offline.cmd               # 离线文件库模式启动脚本
