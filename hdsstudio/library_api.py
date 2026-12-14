@@ -48,16 +48,40 @@ def install_library_api(app: web.Application) -> None:
         identity=hub.hello()['idn'] or {}
         source='sim' if hub.transport_name=='sim' else 'lan' if hub.transport_name.startswith('lan') else 'usb'
         result=await asyncio.to_thread(hub.recorder.start,data.get('name','Recording'),source,identity,data.get('interval',0))
+        hub.update_acq_pacing()
         return web.json_response(result)
 
-    async def stop(request):return web.json_response(await asyncio.to_thread(app['hub'].recorder.stop))
+    async def stop(request):
+        hub=app['hub']
+        result=await asyncio.to_thread(hub.recorder.stop)
+        hub.update_acq_pacing()
+        return web.json_response(result)
     async def info(request):return web.json_response(await asyncio.to_thread(app['hub'].library.info,request.match_info['rid']))
+    async def frames_batch(request):
+        start=int(request.query.get('start','0'))
+        count=int(request.query.get('count','32'))
+        block=await asyncio.to_thread(app['hub'].library.frames_batch,request.match_info['rid'],start,count)
+        return web.Response(body=block,content_type='application/octet-stream')
     async def frame(request):
         block=await asyncio.to_thread(app['hub'].library.frame,request.match_info['rid'],int(request.match_info['seq']))
         return web.Response(body=block,content_type='application/octet-stream')
     async def export(request):
-        payload=await asyncio.to_thread(app['hub'].library.export,request.match_info['rid'])
-        return web.Response(body=payload,content_type='application/json')
+        rid=request.match_info['rid']
+        lib=app['hub'].library
+        await asyncio.to_thread(lib.export_header,rid)
+        resp=web.StreamResponse(status=200,headers={'Content-Type':'application/json; charset=utf-8'})
+        await resp.prepare(request)
+        it=lib.export_chunks(rid)
+        try:
+            while True:
+                chunk=await asyncio.to_thread(next,it,None)
+                if chunk is None:
+                    break
+                await resp.write(chunk)
+            await resp.write_eof()
+        finally:
+            it.close()
+        return resp
     async def rename(request):
         data=await request.json();await asyncio.to_thread(app['hub'].library.rename,request.match_info['rid'],data.get('name',''))
         return web.json_response({'ok':True})
@@ -76,6 +100,7 @@ def install_library_api(app: web.Application) -> None:
     app.router.add_post('/api/record/stop',stop)
     app.router.add_post('/api/library/import',import_file)
     app.router.add_get('/api/library/{rid}',info)
+    app.router.add_get('/api/library/{rid}/frames',frames_batch)
     app.router.add_get('/api/library/{rid}/frames/{seq}',frame)
     app.router.add_get('/api/library/{rid}/export',export)
     app.router.add_patch('/api/library/{rid}',rename)

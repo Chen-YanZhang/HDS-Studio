@@ -32,6 +32,7 @@ class ScpiClient:
         self.terminator = terminator
         self.trace = trace                  # log every exchange (used by --probe)
         self.lock = threading.RLock()       # one exchange at a time (acquisition loop vs UI commands)
+        self._dirty = True
         self.stats = {"writes": 0, "bytes_in": 0, "timeouts": 0, "errors": 0}
 
     # ------------------------------------------------------------------ low level
@@ -40,8 +41,13 @@ class ScpiClient:
         with self.lock:
             if self.trace:
                 log.info("TX %r", cmd)
-            written = self.t.write(data)
+            try:
+                written = self.t.write(data)
+            except Exception:
+                self._dirty = True
+                raise
             if written != len(data):
+                self._dirty = True
                 raise ScpiError(f"Incomplete SCPI write: {written}/{len(data)} bytes")
             self.stats["writes"] += 1
 
@@ -63,12 +69,19 @@ class ScpiClient:
     def query(self, cmd: str, timeout: float = DEFAULT_TIMEOUT) -> str:
         """Text query. Returns the reply stripped of whitespace/NULs; '' on timeout."""
         with self.lock:
-            self.t.flush_input()
-            self.write(cmd)
-            raw = self._read_until_quiet(timeout)
+            if self._dirty:
+                self.t.flush_input()
+                self._dirty = False
+            try:
+                self.write(cmd)
+                raw = self._read_until_quiet(timeout)
+            except Exception:
+                self._dirty = True
+                raise
         self.stats["bytes_in"] += len(raw)
         if not raw:
             self.stats["timeouts"] += 1
+            self._dirty = True
         # HDS242 V6 stores DMM resistance units as GB2312 A6 B8 (Omega).
         # Normalize only this documented DMM unit; leave waveform bytes untouched.
         if cmd.strip().upper().startswith(':DMM:'):
@@ -82,49 +95,56 @@ class ScpiClient:
         """Length-prefixed binary query. Returns the payload (prefix removed)."""
         tmo = LONG_TIMEOUT if long else timeout
         with self.lock:
-            self.t.flush_input()
-            self.write(cmd)
-            buf = bytearray()
-            deadline = time.monotonic() + tmo
-            # 1) header (+ whatever payload came with it)
-            while len(buf) < 4:
-                chunk = self.t.read(BUF_SIZE, max(0.05, deadline - time.monotonic()))
-                if not chunk:
-                    if time.monotonic() >= deadline:
-                        self.stats["timeouts"] += 1
-                        raise ScpiError(f"{cmd}: timeout waiting for length prefix ({len(buf)} bytes)")
-                    continue
-                buf += chunk
-            # A device/simulator may return plain ASCII ERR instead of a binary block.
-            # Detect the complete textual prefix, rather than treating it as uint32 length.
-            if bytes(buf[:4]) in (b"ERR ", b"ERR\r", b"ERR\n"):
-                self.stats["errors"] += 1
-                reply = bytes(buf[:256]).decode("ascii", "replace").strip()
-                raise ScpiError(f"{cmd}: instrument returned text error instead of waveform data: {reply!r}")
-            (length,) = struct.unpack_from("<I", buf, 0)
-            if length > MAX_BLOCK:
-                self.stats["errors"] += 1
-                raise ScpiError(f"{cmd}: implausible block length {length} (first bytes {bytes(buf[:8]).hex()})")
-            total = length + 4
-            # 2) body
-            empties = 0
-            while len(buf) < total:
-                if time.monotonic() >= deadline:
-                    self.stats['timeouts'] += 1
-                    raise ScpiError(f'{cmd}: block deadline exceeded ({len(buf)-4}/{length} bytes)')
-                chunk = self.t.read(min(BUF_SIZE, total - len(buf)), max(0.05, deadline - time.monotonic()))
-                if chunk:
+            if self._dirty:
+                self.t.flush_input()
+                self._dirty = False
+            try:
+                self.write(cmd)
+                buf = bytearray()
+                deadline = time.monotonic() + tmo
+                # 1) header (+ whatever payload came with it)
+                while len(buf) < 4:
+                    chunk = self.t.read(BUF_SIZE, max(0.05, deadline - time.monotonic()))
+                    if not chunk:
+                        if time.monotonic() >= deadline:
+                            self.stats["timeouts"] += 1
+                            raise ScpiError(f"{cmd}: timeout waiting for length prefix ({len(buf)} bytes)")
+                        continue
                     buf += chunk
-                    empties = 0
-                    continue
-                empties += 1
-                if empties > 3 or time.monotonic() >= deadline:
-                    self.stats["timeouts"] += 1
-                    raise ScpiError(f"{cmd}: short block {len(buf)-4}/{length} bytes")
+                # A device/simulator may return plain ASCII ERR instead of a binary block.
+                # Detect the complete textual prefix, rather than treating it as uint32 length.
+                if bytes(buf[:4]) in (b"ERR ", b"ERR\r", b"ERR\n"):
+                    self.stats["errors"] += 1
+                    reply = bytes(buf[:256]).decode("ascii", "replace").strip()
+                    raise ScpiError(f"{cmd}: instrument returned text error instead of waveform data: {reply!r}")
+                (length,) = struct.unpack_from("<I", buf, 0)
+                if length > MAX_BLOCK:
+                    self.stats["errors"] += 1
+                    raise ScpiError(f"{cmd}: implausible block length {length} (first bytes {bytes(buf[:8]).hex()})")
+                total = length + 4
+                # 2) body
+                empties = 0
+                while len(buf) < total:
+                    if time.monotonic() >= deadline:
+                        self.stats['timeouts'] += 1
+                        raise ScpiError(f'{cmd}: block deadline exceeded ({len(buf)-4}/{length} bytes)')
+                    chunk = self.t.read(min(BUF_SIZE, total - len(buf)), max(0.05, deadline - time.monotonic()))
+                    if chunk:
+                        buf += chunk
+                        empties = 0
+                        continue
+                    empties += 1
+                    if empties > 3 or time.monotonic() >= deadline:
+                        self.stats["timeouts"] += 1
+                        raise ScpiError(f"{cmd}: short block {len(buf)-4}/{length} bytes")
+            except Exception:
+                self._dirty = True
+                raise
         self.stats["bytes_in"] += len(buf)
         if self.trace:
             log.info("RX block %d bytes, head %s", length, bytes(buf[4:20]).hex())
         if len(buf) > total:
+            self._dirty = True
             log.debug("%s: %d trailing bytes dropped", cmd, len(buf) - total)
         return bytes(buf[4:total])
 

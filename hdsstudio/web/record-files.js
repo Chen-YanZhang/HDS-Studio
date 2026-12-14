@@ -57,17 +57,17 @@ function renderStatus(){const s=rec.state;const status=$('recordStatus');if(!sta
  $('recordStop').disabled=rec.busy||!s.active&&!s.flushing;
  $('recordName').disabled=rec.busy||s.active||s.flushing;$('recordInterval').disabled=rec.busy||s.active||s.flushing;
 }
-function formatStorageBytes(n){if(!Number.isFinite(n)||n<0)return '?';const units=['B','KiB','MiB','GiB','TiB'];let i=0;while(n>=1024&&i<units.length-1){n/=1024;i++;}return n.toFixed(i?2:0)+' '+units[i];}
+function formatStorageBytes(n){if(!Number.isFinite(n)||n<0)return '—';const units=['B','KiB','MiB','GiB','TiB'];let i=0;while(n>=1024&&i<units.length-1){n/=1024;i++;}return n.toFixed(i?2:0)+' '+units[i];}
 function renderStorage(){const el=$('libraryStorage');if(!el)return;const s=rec.storage;
- if(!s){el.className='storage-summary';el.textContent=L('???????;????,??????','Storage status unavailable; restart the backend if it was upgraded.');return;}
+ if(!s){el.className='storage-summary';el.textContent=L('存储状态暂不可用；若刚升级程序请重启后端。','Storage status unavailable; restart the backend if it was upgraded.');return;}
  const percent=s.disk_total_bytes>0?Math.min(100,Math.max(0,s.disk_used_bytes/s.disk_total_bytes*100)):0;
  el.className='storage-summary'+(s.low_disk_space?' storage-low':'');
- el.innerHTML=`<div class="storage-metrics"><div>${L('?????','Library size')}<strong>${formatStorageBytes(s.library_bytes)}</strong><small>${L('?????WAL ???????','Includes database, WAL and shared-memory files')}</small></div><div>${L('??????','Free on storage volume')}<strong>${formatStorageBytes(s.disk_free_bytes)}</strong><small>${L('??????,?? app ????','Shared volume space, not an app quota')}</small></div><div>${L('????','All recordings')}<strong>${s.recording_count} / ${s.frame_count} ${L('?','frames')}</strong><small>${L('?????','Frame payload')}: ${formatStorageBytes(s.payload_bytes)}</small></div></div>
- <label>${L('????(??????)','Volume used (includes other files)')}: ${formatStorageBytes(s.disk_used_bytes)} / ${formatStorageBytes(s.disk_total_bytes)} (${percent.toFixed(1)}%)<progress max="100" value="${percent}"></progress></label>
- <p>${L('????','Per recording')}: ${s.limits.recording_frames.toLocaleString()} ${L('??','frames or')} ${formatStorageBytes(s.limits.recording_bytes)}; ${L('????','Import limit')}: ${formatStorageBytes(s.limits.import_bytes)}.</p>
- <p>${L('??????????????,????????????','Deleting recordings may not shrink the database immediately; free pages are reused.')} ${L('????','Reusable pages')}: ${formatStorageBytes(s.reusable_database_bytes)}.</p>
- ${s.recording_count>s.limits.list_entries?`<p>${L('???????','List shows the latest')} ${s.limits.list_entries} ${L('?;???????????','entries; totals above include all recordings.')}</p>`:''}
- ${s.low_disk_space?`<p class="storage-warning">${L('????????,???????????','Low disk space: check capacity before long recordings.')}</p>`:''}
+ el.innerHTML=`<div class="storage-metrics"><div>${L('文件库占用','Library size')}<strong>${formatStorageBytes(s.library_bytes)}</strong><small>${L('包含数据库、WAL 与共享内存文件','Includes database, WAL and shared-memory files')}</small></div><div>${L('磁盘可用空间','Free on storage volume')}<strong>${formatStorageBytes(s.disk_free_bytes)}</strong><small>${L('磁盘所在卷剩余空间，非软件配额','Shared volume space, not an app quota')}</small></div><div>${L('全部录制','All recordings')}<strong>${s.recording_count} / ${s.frame_count} ${L('帧','frames')}</strong><small>${L('帧数据净荷','Frame payload')}: ${formatStorageBytes(s.payload_bytes)}</small></div></div>
+ <label>${L('卷已用空间（含其他文件）','Volume used (includes other files)')}: ${formatStorageBytes(s.disk_used_bytes)} / ${formatStorageBytes(s.disk_total_bytes)} (${percent.toFixed(1)}%)<progress max="100" value="${percent}"></progress></label>
+ <p>${L('单条上限','Per recording')}: ${s.limits.recording_frames.toLocaleString()} ${L('帧或','frames or')} ${formatStorageBytes(s.limits.recording_bytes)}; ${L('导入上限','Import limit')}: ${formatStorageBytes(s.limits.import_bytes)}.</p>
+ <p>${L('删除录制后数据库文件可能不会立即缩小；空闲页会被自动复用。','Deleting recordings may not shrink the database immediately; free pages are reused.')} ${L('可复用空闲页','Reusable pages')}: ${formatStorageBytes(s.reusable_database_bytes)}.</p>
+ ${s.recording_count>s.limits.list_entries?`<p>${L('列表仅显示最新','List shows the latest')} ${s.limits.list_entries} ${L('条；上方总计包含全部录制。','entries; totals above include all recordings.')}</p>`:''}
+ ${s.low_disk_space?`<p class="storage-warning">${L('磁盘可用空间偏低，长时间录制前请确认剩余容量。','Low disk space: check capacity before long recordings.')}</p>`:''}
  <small>${escape(s.directory)}</small>`;
 }
 function renderFiles(){renderStorage();const table=$('filesRows');if(!table)return;table.innerHTML='';
@@ -101,15 +101,33 @@ async function stopRecording(){if(rec.busy||!rec.state.active&&!rec.state.flushi
  recordFeedback={kind:'saved',name:info.name,frames:info.frames,bytes:info.bytes};}
  catch(e){recordFeedback={kind:'error',message:e.message};fail(e);}
  finally{rec.busy=false;recordAction='';recordRevision++;renderStatus();await refresh();}}
+const CACHE_MAX=128;const frameCache=new Map();let cacheRid=null;let playAnchorWall=0,playAnchorTime=0;
+function clearFrameCache(rid=null){if(rid!==null&&rid!==cacheRid)return;frameCache.clear();if(rid===null)cacheRid=null;}
+function putCachedFrame(rid,seq,buf){if(cacheRid!==rid){frameCache.clear();cacheRid=rid;}if(frameCache.has(seq))frameCache.delete(seq);frameCache.set(seq,buf);while(frameCache.size>CACHE_MAX){frameCache.delete(frameCache.keys().next().value);}}
+function getCachedFrame(rid,seq){if(cacheRid!==rid||!frameCache.has(seq))return null;const buf=frameCache.get(seq);frameCache.delete(seq);frameCache.set(seq,buf);return buf;}
+async function fetchFrame(rid,index){
+ const hit=getCachedFrame(rid,index);if(hit)return hit;
+ const batchStart=Math.max(0,index-(index%32));
+ try{
+  const response=await api('/api/library/'+encodeURIComponent(rid)+'/frames?start='+batchStart+'&count=32');
+  const buf=await response.arrayBuffer();const dv=new DataView(buf);
+  if(buf.byteLength>=4){const count=dv.getUint32(0,true);let off=4;
+   for(let i=0;i<count&&off+8<=buf.byteLength;i++){const seq=dv.getUint32(off,true),len=dv.getUint32(off+4,true);off+=8;if(off+len>buf.byteLength)break;putCachedFrame(rid,seq,buf.slice(off,off+len));off+=len;}
+  }
+  const loaded=getCachedFrame(rid,index);if(loaded)return loaded;
+ }catch{}
+ const response=await api('/api/library/'+encodeURIComponent(rid)+'/frames/'+index);const block=await response.arrayBuffer();putCachedFrame(rid,index,block);return block;
+}
+function resetPlayClock(){if(!rec.selected||!rec.selected.times?.length)return;playAnchorWall=performance.now();playAnchorTime=rec.selected.times[rec.index]||0;}
 function pause(){rec.playing=false;clearTimeout(rec.timer);rec.generation++;renderPlayback();}
-async function openFile(id){pause();clearError();try{rec.selected=await jsonApi('/api/library/'+encodeURIComponent(id));if(!rec.selected.frames)throw Error('Empty recording');document.querySelector('#wsTabs [data-ws="rec"]').click();await seek(0);}catch(e){fail(e);}}
-async function seek(index,keepPlaying=false){if(!rec.selected)return;if(!keepPlaying)pause();const n=++rec.generation;index=Math.min(rec.selected.frames-1,Math.max(0,index));try{const response=await api('/api/library/'+rec.selected.id+'/frames/'+index);const block=await response.arrayBuffer();if(n!==rec.generation)return;rec.index=index;showRecordedPacket(block);frame.recordingDevice=rec.selected.device;frame.recordingSource=rec.selected.source;frame.recordingTime=rec.selected.created;renderPlayback();}catch(e){pause();fail(e);}}
-function togglePlay(){if(rec.playing){pause();return;}if(!rec.selected||!rec.selected.frames)return;rec.playing=true;if(rec.index>=rec.selected.frames-1)rec.index=0;renderPlayback();playTick();}
-async function playTick(index=rec.index){if(!rec.playing)return;const request=seek(index,true),generation=rec.generation;await request;if(!rec.playing||generation!==rec.generation)return;if(rec.index>=rec.selected.frames-1){pause();return;}const dt=Math.max(0,rec.selected.times[rec.index+1]-rec.selected.times[rec.index]);rec.timer=setTimeout(()=>playTick(rec.index+1),Math.max(20,dt*1000/rec.speed));}
+async function openFile(id){pause();clearError();if(cacheRid!==id)clearFrameCache();try{rec.selected=await jsonApi('/api/library/'+encodeURIComponent(id));if(!rec.selected.frames)throw Error('Empty recording');document.querySelector('#wsTabs [data-ws="rec"]').click();await seek(0);}catch(e){fail(e);}}
+async function seek(index,keepPlaying=false){if(!rec.selected)return;if(!keepPlaying)pause();const n=++rec.generation;index=Math.min(rec.selected.frames-1,Math.max(0,index));try{const block=await fetchFrame(rec.selected.id,index);if(n!==rec.generation)return;rec.index=index;showRecordedPacket(block);frame.recordingDevice=rec.selected.device;frame.recordingSource=rec.selected.source;frame.recordingTime=rec.selected.created;renderPlayback();}catch(e){pause();fail(e);}}
+function togglePlay(){if(rec.playing){pause();return;}if(!rec.selected||!rec.selected.frames)return;rec.playing=true;if(rec.index>=rec.selected.frames-1)rec.index=0;resetPlayClock();renderPlayback();playTick(rec.index);}
+async function playTick(index=rec.index){if(!rec.playing)return;const generation=rec.generation;await seek(index,true);if(!rec.playing||generation!==rec.generation)return;const times=rec.selected?.times||[],lastIdx=(rec.selected?.frames||1)-1;if(rec.index>=lastIdx){pause();return;}const elapsedRec=(performance.now()-playAnchorWall)/1000*rec.speed+playAnchorTime;let nextIdx=rec.index+1;const curTime=times[rec.index]||0;while(nextIdx<lastIdx&&(times[nextIdx]||0)>curTime&&(times[nextIdx]||0)<=elapsedRec)nextIdx++;const targetDt=Math.max(0,(times[nextIdx]||0)-elapsedRec);const waitMs=Math.max(16,Math.min(5000,targetDt*1000/rec.speed));rec.timer=setTimeout(()=>playTick(nextIdx),waitMs);}
 function goLive(){pause();rec.generation++;returnToLive();renderPlayback();}
 async function exportFile(id){try{const response=await api('/api/library/'+id+'/export');download('hds_recording_'+id+'.hdsrec',await response.blob());}catch(e){fail(e);}}
 async function renameFile(f){const name=prompt(L('录制名称','Recording name'),f.name);if(name===null)return;try{await jsonApi('/api/library/'+f.id,'PATCH',{name});if(rec.selected?.id===f.id){rec.selected.name=name;renderPlayback();}await refresh();}catch(e){fail(e);}}
-async function deleteFile(f){if(!confirm(L('永久删除这条录制?\n','Permanently delete this recording?\n')+f.name))return;try{await jsonApi('/api/library/'+f.id,'DELETE');if(rec.selected?.id===f.id){goLive();rec.selected=null;renderPlayback();}await refresh();}catch(e){fail(e);}}
+async function deleteFile(f){if(!confirm(L('永久删除这条录制?\n','Permanently delete this recording?\n')+f.name))return;try{await jsonApi('/api/library/'+f.id,'DELETE');clearFrameCache(f.id);if(rec.selected?.id===f.id){goLive();rec.selected=null;renderPlayback();}await refresh();}catch(e){fail(e);}}
 async function importFile(file){if(!file)return;clearError();if(file.size>48*1024*1024||!file.name.toLowerCase().endsWith('.hdsrec')){fail(Error(L('请选择 ≤48 MiB 的 .hdsrec 文件','Choose a .hdsrec file of at most 48 MiB')));return;}try{const response=await api('/api/library/import',{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:file});const result=await response.json();await refresh();await openFile(result.id);}catch(e){fail(e);}}
 setInterval(()=>{if(rec.state.active||rec.state.flushing||$('ws-rec').classList.contains('active')||$('ws-files').classList.contains('active'))refresh();},1500);
 addEventListener('hds-language-change',()=>{render();});addEventListener('resize',()=>setTimeout(drawPreview,150));

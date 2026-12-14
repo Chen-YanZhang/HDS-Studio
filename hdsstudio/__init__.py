@@ -10,4 +10,4 @@ Layers (bottom-up):
 Sources of truth, in order: OWON "HDS200 Series SCPI Protocol" manual, OWON's own PC app
 (decompiled com.owon.uppersoft.hds 1.2.11), then hardware verification (see Quirks).
 """
-__version__ = "0.9.13"
+__version__ = "0.9.14"

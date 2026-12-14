@@ -8,19 +8,21 @@ function compactRail(){
  // Keep the original paired cards. No disclosure wrappers or full-width stacking.
  for(const b of rail.querySelectorAll('button')){if((b.getAttribute('onclick')||'').includes('A.tmode(')&&triggerModePending){b.disabled=true;b.title=HDSI18n.language==='en'?'Waiting for trigger mode readback':'\u7b49\u5f85\u89e6\u53d1\u6a21\u5f0f\u56de\u8bfb';}}
  // Capabilities are explicit: leave verified operations enabled, mark unverified ones.
- if(st.transport!=='sim'){
-  for(const b of rail.querySelectorAll('button')){
-   const action=b.getAttribute('onclick')||'';
-   if(action.includes("A.acq('Average')")||action.includes('A.avg(')){
-    const known=st.idn?.model?.toUpperCase()==='HDS242'&&st.idn?.firmware?.toUpperCase()==='V6.1.0';
-    const reason=known?L('HDS242 \u5f53\u524d\u56fa\u4ef6\u4e0d\u53ef\u7528','Unavailable on HDS242 current firmware'):L('\u5f53\u524d\u578b\u53f7 / \u56fa\u4ef6\u5f85\u9a8c\u8bc1','Current model / firmware not verified');
-    b.disabled=true;b.classList.remove('on');b.title=reason;
-    if(action.includes("A.acq('Average')")){const card=b.closest('.card');if(card&&!card.querySelector('.average-support-note')){const note=document.createElement('p');note.className='hint average-support-note';note.textContent='Average: '+reason;note.style.margin='4px 0';card.append(note);}}
-   }
-   if(action.includes("A.tmode('Single')")){b.disabled=true;b.title=L('\u5c1a\u672a\u5b8c\u6210\u771f\u673a\u9a8c\u8bc1','Not verified on the physical device');}
+ const avgDisabled=st.capabilities?!st.capabilities.acquire_average:st.transport!=='sim';
+ const singleDisabled=st.capabilities?!st.capabilities.single_rearm:st.transport!=='sim';
+ const en=HDSI18n.language==='en';
+ for(const b of rail.querySelectorAll('button')){
+  const action=b.getAttribute('onclick')||'';
+  if(avgDisabled&&(action.includes("A.acq('Average')")||action.includes('A.avg('))){
+   const known=st.idn?.model?.toUpperCase()==='HDS242'&&st.idn?.firmware?.toUpperCase()==='V6.1.0';
+   const reason=st.capabilities?.reasons?.acquire_average?.[en?'en':'zh']||(known?L('HDS242 \u5f53\u524d\u56fa\u4ef6\u4e0d\u53ef\u7528','Unavailable on HDS242 current firmware'):L('\u5f53\u524d\u578b\u53f7 / \u56fa\u4ef6\u5f85\u9a8c\u8bc1','Current model / firmware not verified'));
+   b.disabled=true;b.classList.remove('on');b.title=reason;
+   if(action.includes("A.acq('Average')")){const card=b.closest('.card');if(card&&!card.querySelector('.average-support-note')){const note=document.createElement('p');note.className='hint average-support-note';note.textContent='Average: '+reason;note.style.margin='4px 0';card.append(note);}}
   }
+  if(singleDisabled&&action.includes("A.tmode('Single')")){b.disabled=true;b.title=st.capabilities?.reasons?.single_rearm?.[en?'en':'zh']||L('\u5c1a\u672a\u5b8c\u6210\u771f\u673a\u9a8c\u8bc1','Not verified on the physical device');}
  }
- queueLayout();
+ const paneRow=rail.querySelector('.pane-row');if(paneRow&&!paneRow.contains(railToggle))paneRow.append(railToggle);
+ if(typeof syncRailToggle==='function')syncRailToggle();
 }
 const oldRail=rail;rail=function(){oldRail();compactRail();};
 
@@ -36,7 +38,7 @@ function renderRequests(){
 }
 const baseSend=send;
 send=async function(cmd,args={}){
- const changing=cmd.startsWith('set_')||['run','stop','single','autoset','dmm_configure'].includes(cmd);
+  const changing=(cmd.startsWith('set_')&&cmd!=='set_view')||['run','stop','single','autoset','dmm_configure'].includes(cmd);
  if(!changing)return baseSend(cmd,args);
  const id=++sequence,label=cmd.replace(/^set_/,'')+(args.ch?' CH'+args.ch:'');requests.set(id,{label});latestFailure='';lastResult='';renderRequests();
  try{const result=await baseSend(cmd,args);
@@ -61,6 +63,35 @@ grip.ondblclick=()=>{dockManual=false;collapsed=false;localStorage.removeItem('h
 grip.onkeydown=e=>{if(e.key==='ArrowUp'||e.key==='ArrowDown'){e.preventDefault();e.stopPropagation();collapsed=false;dockHeight+=e.key==='ArrowUp'?20:-20;fitDock();localStorage.setItem('hds-dock-height',String(dockHeight));}};
 $('dtabs').addEventListener('click',e=>{if(e.target.closest('[data-d]')){collapsed=false;fitDock();}});
 addEventListener('resize',()=>setTimeout(fitDock,120));
+
+// Right settings sidebar: manual width resize & expand/collapse, symmetric with bottom dock.
+const railEl=$('rail');
+let railWidth=640;try{railWidth=Number(localStorage.getItem('hds-rail-width'))||640;}catch{}
+let railCollapsed=false,railDrag=null,railManual=!!localStorage.getItem('hds-rail-width');
+const railGrip=document.createElement('div');railGrip.id='railGrip';railGrip.tabIndex=0;railGrip.setAttribute('role','separator');railGrip.setAttribute('aria-orientation','vertical');railEl.before(railGrip);
+const railToggle=document.createElement('button');railToggle.id='railCollapse';railToggle.className='btn sm';
+function syncRailToggle(){railToggle.textContent=railCollapsed?L('展开','Expand'):L('收起','Collapse');const tip=railCollapsed?L('展开右侧设置栏','Expand settings sidebar'):L('收起右侧设置栏','Collapse settings sidebar');railToggle.title=tip;railToggle.setAttribute('aria-label',tip);railToggle.setAttribute('aria-expanded',String(!railCollapsed));}
+function fitRail(){
+ if(!railManual&&!railCollapsed)railWidth=scope.classList.contains('one-col')?350:640;
+ const available=scope.clientWidth;const max=available>0?Math.max(260,available-360):800;
+ railWidth=Math.max(260,Math.min(max,railWidth));
+ scope.style.setProperty('--rail-width',railWidth+'px');
+ scope.classList.toggle('rail-collapsed',railCollapsed);
+ scope.classList.toggle('rail-narrow',!railCollapsed&&railWidth<520);
+ syncRailToggle();
+ railGrip.title=L('拖动调整右栏宽度,双击恢复','Drag to resize sidebar; double-click to reset');
+ railGrip.setAttribute('aria-label',railGrip.title);
+ railGrip.setAttribute('aria-valuenow',String(Math.round(railWidth)));
+ markDirty(true);
+}
+railToggle.onclick=e=>{e.stopPropagation();railCollapsed=!railCollapsed;fitRail();};
+railGrip.onpointerdown=e=>{if(e.button!==0)return;e.preventDefault();railManual=true;railCollapsed=false;railDrag={x:e.clientX,width:railWidth};railGrip.setPointerCapture(e.pointerId);};
+railGrip.onpointermove=e=>{if(!railDrag)return;railWidth=railDrag.width-(e.clientX-railDrag.x)/(curZoom||1);fitRail();};
+railGrip.onpointerup=e=>{railDrag=null;if(railGrip.hasPointerCapture(e.pointerId))railGrip.releasePointerCapture(e.pointerId);localStorage.setItem('hds-rail-width',String(Math.round(railWidth)));};
+railGrip.ondblclick=()=>{railManual=false;railCollapsed=false;localStorage.removeItem('hds-rail-width');fitRail();};
+railGrip.onkeydown=e=>{if(e.key==='ArrowLeft'||e.key==='ArrowRight'){e.preventDefault();e.stopPropagation();railManual=true;railCollapsed=false;railWidth+=e.key==='ArrowLeft'?20:-20;fitRail();localStorage.setItem('hds-rail-width',String(Math.round(railWidth)));}};
+addEventListener('resize',()=>setTimeout(fitRail,120));
+addEventListener('hds-rail-reset',()=>{railManual=false;railCollapsed=false;fitRail();});
 
 // Scope timeline uses the SAME playback controller as RECORD, never a second competing player.
 const timeline=document.createElement('div');timeline.id='scopeTimeline';timeline.innerHTML='<button id="timelinePrev" class="btn sm">◀</button><input id="timelineSeek" type="range" min="0" max="0" value="0"><button id="timelineNext" class="btn sm">▶</button><span id="timelineLabel"></span><button id="timelineLatest" class="btn sm"></button><button id="timelineLive" class="btn sm"></button>';
@@ -119,6 +150,6 @@ function decodeUart(){const d=decodeData();if(!d||!decodeAllowed(d.f))return;
 }
 $('logicLane')?.addEventListener('click',()=>{});
 setInterval(updateDecode,250);
-addEventListener('hds-language-change',()=>{rail();fitDock();updateTimeline();buildDecode();renderRequests();});
-compactRail();fitDock();updateTimeline();buildDecode();renderRequests();
+addEventListener('hds-language-change',()=>{rail();fitDock();fitRail();updateTimeline();buildDecode();renderRequests();});
+compactRail();fitLayout();fitDock();fitRail();updateTimeline();buildDecode();renderRequests();
 })();

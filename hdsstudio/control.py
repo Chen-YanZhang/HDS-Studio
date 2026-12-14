@@ -30,7 +30,7 @@ def verified_control(dev, command: str, value: Any, channel: int, extra: dict, a
         raise ValueError('Average mode is unverified for this instrument; no command was sent')
     if command == 'single':
         raise ValueError('Remote single-shot arming is unverified; no command was sent')
-    if command in ('set_offset','set_scale','set_probe','set_display','set_coupling','set_invert','set_trigger_source') and channel not in (1,2):
+    if command in ('set_offset','set_scale','set_probe','set_display','set_coupling','set_invert','set_trigger_source','set_trigger_channel') and channel not in (1,2):
         raise ValueError('Channel must be CH1 or CH2')
     numeric = command in ('set_timebase','set_h_offset','set_offset','set_scale','set_trigger_level')
     v = _numeric(value) if numeric and not isinstance(value,str) else value
@@ -38,6 +38,13 @@ def verified_control(dev, command: str, value: Any, channel: int, extra: dict, a
         raise ValueError('Horizontal position is limited to +/-6 div during hardware validation')
     if command == 'set_trigger_level' and abs(_numeric(value)) > 10000:
         raise ValueError('Trigger level outside software limit')
+    if command == 'set_trigger_channel':
+        slope_req = str(extra.get('slope', 'RISE')).upper()
+        if slope_req not in ('RISE', 'FALL'):
+            raise ValueError('Trigger slope must be RISE or FALL')
+        level_req = _numeric(extra.get('level', 0.0))
+        if abs(level_req) > 10000:
+            raise ValueError('Trigger level outside software limit')
     with dev.scpi.lock:
         if command == 'set_scale':
             before = dev.read_head().channel(channel)
@@ -76,6 +83,14 @@ def verified_control(dev, command: str, value: Any, channel: int, extra: dict, a
             if command=='set_trigger_sweep':return str(head.trig.get('sweep',trig.get('sweep',''))).lower()[:4],str(value).lower()[:4],None
             if command=='set_trigger_level':
                 raw=trig.get('level');return parse_si(raw) if raw is not None else None,_numeric(value),.001
+            if command=='set_trigger_channel':
+                ch_obs=str(trig.get('channel','')).upper()
+                edge_obs=str(trig.get('edge','')).upper()
+                raw=trig.get('level')
+                lv_obs=parse_si(raw) if raw is not None else None
+                if ch_obs!='CH'+str(channel) or edge_obs!=slope_req:
+                    return (ch_obs,edge_obs,lv_obs),('CH'+str(channel),slope_req,level_req),None
+                return lv_obs,level_req,.001
             raise ValueError('Setter has no readback verifier: '+command)
         observed=None
         for attempt in range(4):

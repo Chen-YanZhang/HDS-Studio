@@ -71,6 +71,7 @@ class Hub:
         self.acq = Acquirer(dev, on_frame=self._on_frame_thread, on_error=self._on_error_thread, min_interval=0.0)
         self.streaming = True
         self._busy: set[web.WebSocketResponse] = set()
+        self._client_views: dict[web.WebSocketResponse, tuple[str, bool]] = {}
         self.dropped = 0
         self.last_error = ""
         self.library=RecordingLibrary(pathlib.Path(library_dir) if library_dir else WEB.parent.parent / "data")
@@ -123,11 +124,24 @@ class Hub:
         except Exception:
             self.clients.discard(ws)
 
+    def update_acq_pacing(self) -> None:
+        if self.dev is None:
+            return
+        rec = self.recorder.status()
+        if rec["active"] or rec["flushing"] or not self._client_views:
+            self.acq.set_min_interval(0.0)
+            return
+        all_dmm = all(view == "dmm" and not logger_scope for view, logger_scope in self._client_views.values())
+        self.acq.set_min_interval(1.0 if all_dmm else 0.0)
+
     def hello(self) -> dict:
         idn = self.dev.idn if self.dev else None
+        profile = getattr(self.dev, "profile", None) if self.dev else None
         return {"type": "hello", "version": __version__, "transport": self.transport_name,
                 "idn": dataclasses.asdict(idn) if idn else None, "detected": getattr(self.dev, "detected", {}),
-                "pc_auto_safe": self.transport_name == "sim" or (self.dev is not None and native_auto_supported(self.dev)), "quirks": self.dev.q.__dict__ if self.dev else {}, "channels": self.dev.n_channels if self.dev else 2, "has_awg": bool(idn and idn.has_awg)}
+                "pc_auto_safe": self.transport_name == "sim" or (self.dev is not None and native_auto_supported(self.dev)),
+                "capabilities": profile.to_dict() if profile else {},
+                "quirks": self.dev.q.__dict__ if self.dev else {}, "channels": self.dev.n_channels if self.dev else 2, "has_awg": bool(idn and idn.has_awg)}
 
     def status(self) -> dict:
         alive = bool(self.acq._thread and self.acq._thread.is_alive())
@@ -146,8 +160,13 @@ class Hub:
         self.loop.call_soon_threadsafe(self._publish, frame, packet)
         return result
 
-    async def run_cmd(self, msg: dict) -> Any:
+    async def run_cmd(self, msg: dict, ws: Optional[web.WebSocketResponse] = None) -> Any:
         d, cmd = self.dev, msg.get("cmd", "")
+        if cmd == "set_view":
+            if ws is not None:
+                self._client_views[ws] = (str(msg.get("value") or "scope"), bool(msg.get("logger_scope", False)))
+                self.update_acq_pacing()
+            return {"ok": True}
         if d is None:raise ValueError("Offline library mode: no instrument connected")
         v, ch = msg.get("value"), int(msg.get("ch", 1))
         table = {
@@ -162,6 +181,7 @@ class Hub:
             "set_trigger_source": lambda: d.set_trigger_source(ch), "set_trigger_coupling": lambda: d.set_trigger_coupling(v),
             "set_trigger_slope": lambda: d.set_trigger_slope(v), "set_trigger_level": lambda: d.set_trigger_level(float(v)),
             "set_trigger_sweep": lambda: d.set_trigger_sweep(v),
+            "set_trigger_channel": lambda: d.set_trigger_channel(ch, str(msg.get("slope", "RISE")), float(msg.get("level", 0.0))),
             "measure": lambda: d.measure(ch, v), "dmm_read": lambda: d.dmm_read(), "dmm_configure": lambda: d.dmm_snapshot(v), "dmm_snapshot": lambda: d.dmm_snapshot(),
             "dmm_rel": lambda: d.dmm_rel(bool(v)), "dmm_range": lambda: d.dmm_range(v or "ON"), "dmm_auto": lambda: d.dmm_auto(),
             "scpi": lambda: d.raw(v), "screenshot": lambda: base64.b64encode(d.screenshot_bmp()).decode(),
@@ -201,12 +221,14 @@ async def ws_handler(request: web.Request) -> web.WebSocketResponse:
                 msg = json.loads(m.data)
                 if not isinstance(msg, dict) or not isinstance(msg.get('cmd'), str):
                     raise ValueError('Command must be a JSON object with a string cmd')
-                result = await hub.run_cmd(msg)
+                result = await hub.run_cmd(msg, ws=ws)
                 await ws.send_str(json.dumps({"type": "reply", "id": msg.get("id"), "cmd": msg.get("cmd"), "result": result}, default=str))
             except (ScpiError, TransportError, ValueError, KeyError, TypeError) as e:
                 await ws.send_str(json.dumps({"type": "error", "id": (msg.get("id") if isinstance(msg, dict) else None), "message": str(e)}))
     finally:
         hub.clients.discard(ws)
+        hub._client_views.pop(ws, None)
+        hub.update_acq_pacing()
     return ws
 
 

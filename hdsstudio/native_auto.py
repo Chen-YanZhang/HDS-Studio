@@ -4,12 +4,12 @@ Stable metadata is evidence of settled readback, not an undocumented completion 
 No software layout, rollback or automatic command retries occur here.
 """
 import time
+from .profiles import resolve_profile
 from .scpi import ScpiError
 
 
 def supported(dev):
-    return getattr(dev.scpi.t, 'name', '') == 'sim' or bool(
-        dev.idn and dev.idn.model.upper() == 'HDS242' and dev.idn.firmware.upper() == 'V6.1.0')
+    return bool(resolve_profile(getattr(dev, 'idn', None), getattr(dev.scpi.t, 'name', '')).native_auto)
 
 
 def signature(h):

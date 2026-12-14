@@ -6,15 +6,23 @@ Command sources: [M] manual "HDS200 Series SCPI Protocol"; [J] OWON PC app (deco
 from __future__ import annotations
 
 import logging
+import math
+import struct
 import time
 from typing import Iterable, Optional
 
+from .profiles import resolve_profile
 from .protocol import (ACQ_MODES, COUPLINGS, MEAS_ITEMS, MEM_DEPTHS, PROBES, SLOPES, SWEEPS, TIMEBASES, VDIV_1X, Y_DIVS,
                        Frame, Idn, Quirks, ScreenHead, build_frame, fmt_si, parse_head, parse_si)
 from .scpi import ScpiClient, ScpiError
 from .transport import Transport
 
 log = logging.getLogger(__name__)
+
+
+def _f32(x: float) -> float:
+    """Round a Python float to IEEE-754 single precision."""
+    return struct.unpack("<f", struct.pack("<f", x))[0]
 
 
 def _pick(value: str, allowed: Iterable[str]) -> str:
@@ -38,8 +46,9 @@ class HDS200:
         self.q = quirks or Quirks()
         self.idn: Optional[Idn] = None
         self.last_head: Optional[ScreenHead] = None
+        self.profile = resolve_profile(None, getattr(transport, "name", ""))
         if getattr(transport, "name", "") == "sim":
-            self.q.offset_command_unit = "codes"
+            self.profile.apply_quirks(self.q)
 
     # ------------------------------------------------------------------ identity
     def identify(self) -> Idn:
@@ -47,12 +56,8 @@ class HDS200:
         if "," not in txt:
             raise ScpiError(f"*IDN? returned {txt!r}")
         self.idn = Idn.parse(txt)
-        if self.idn.model.upper() == "HDS242" and self.idn.firmware.upper() == "V6.1.0" and getattr(self.scpi.t,"name","") != "sim":
-            # Verified: HEAD offset=-39, :CH1:OFFSet?=-1.56; vendor UI divides by 25 before SET.
-            self.q.offset_command_unit = "div"
-            # Verified horizontal HEAD=25 vs :HORIzontal:OFFSet?=1.00.
-            self.q.horizontal_head_unit = "codes"
-            self.q.paired_screen_bytes = True
+        self.profile = resolve_profile(self.idn, getattr(self.scpi.t, "name", ""))
+        self.profile.apply_quirks(self.q)
         log.info("connected: %s", self.idn.raw)
         return self.idn
 
@@ -190,7 +195,6 @@ class HDS200:
     def get_scale(self, n: int) -> float: return parse_si(self.scpi.query(f":CH{n}:SCALe?"))
     def set_offset(self, n: int, value: int) -> None:
         """Public value is internal display codes (25/div); convert to verified device units."""
-        import math
         if n not in (1, 2) or not math.isfinite(value):
             raise ValueError("Invalid channel or offset")
         codes = int(round(value))
@@ -199,8 +203,16 @@ class HDS200:
         unit = self.q.offset_command_unit
         if unit == "unknown":
             raise ValueError("Device offset command units are unverified; use the instrument controls")
-        number = codes / 25.0 if unit == "div" else codes
-        self.scpi.write(f":CH{n}:OFFSet {number:g}")
+        if unit == "div":
+            number = codes / 25.0
+            if codes != 0 and self.q.offset_div_round_bias:
+                f32_prod = _f32(_f32(number) * 25.0)
+                if int(number * 25.0) != codes or int(f32_prod) != codes:
+                    number += math.copysign(self.q.offset_div_round_bias, codes)
+            formatted = "0" if codes == 0 else (f"{number:.4f}".rstrip("0").rstrip(".") or "0")
+        else:
+            formatted = f"{codes:g}"
+        self.scpi.write(f":CH{n}:OFFSet {formatted}")
 
     def get_offset(self, n: int) -> float:
         """Return the raw command-query value without losing fractional divisions."""
@@ -216,6 +228,12 @@ class HDS200:
         self.scpi.write(f":TRIGger:SINGle:EDGe:LEVel {fmt_si(volts, 'V').lower()}")                                  # [M] e.g. 25mv
     def get_trigger_level(self) -> float: return parse_si(self.scpi.query(":TRIGger:SINGle:EDGe:LEVel?"))
     def set_trigger_sweep(self, mode: str) -> None: self.scpi.write(f":TRIGger:SINGle:SWEep {_pick(mode, SWEEPS)}")  # [M]
+    def set_trigger_channel(self, n: int, slope: str, volts: float) -> None:
+        """Atomically switch trigger source and apply its stored slope and level."""
+        with self.scpi.lock:
+            self.set_trigger_source(n)
+            self.set_trigger_slope(slope)
+            self.set_trigger_level(volts)
     def single(self) -> None: self.set_trigger_sweep("SINGle")
 
     # ------------------------------------------------------------------ device-side measurements
@@ -257,7 +275,7 @@ class HDS200:
             reading = self.dmm_read()
             result = {'configuration': configuration, 'reading': reading, 'mode_queries': queries}
             # HDS242 V6 AUTO? aliases RANGE?: never treat a range string as a boolean.
-            if self.idn and self.idn.model.upper() == 'HDS242' and self.idn.firmware.upper() == 'V6.1.0':
+            if getattr(self, 'profile', None) and self.profile.dmm_auto_aliases_range:
                 now = time.monotonic()
                 cached = getattr(self, '_dmm_range_cache', None)
                 if function is not None or cached is None or now - cached[0] >= 2:
@@ -297,6 +315,7 @@ class Acquirer:
         import threading
         self.dev, self.on_frame, self.on_error, self.min_interval = dev, on_frame, on_error, min_interval
         self._stop = threading.Event()
+        self._cond = threading.Condition()
         self._thread: Optional[threading.Thread] = None
         self.fps = 0.0
         self.frames = 0
@@ -307,8 +326,15 @@ class Acquirer:
         self._thread = threading.Thread(target=self._run, name="hds-acquire", daemon=True)
         self._thread.start()
 
+    def set_min_interval(self, interval: float) -> None:
+        with self._cond:
+            self.min_interval = max(0.0, float(interval))
+            self._cond.notify_all()
+
     def stop(self, wait: bool = True) -> None:
         self._stop.set()
+        with self._cond:
+            self._cond.notify_all()
         if wait and self._thread:
             self._thread.join(timeout=5)
 
@@ -334,6 +360,10 @@ class Acquirer:
             n += 1
             if time.monotonic() - t_last >= 1.0:
                 self.fps, n, t_last = n / (time.monotonic() - t_last), 0, time.monotonic()
-            rest = max(0.01, self.min_interval - (time.monotonic() - t0))  # yield between frames so UI setters cannot starve
-            if rest > 0:
-                self._stop.wait(rest)
+            with self._cond:
+                while not self._stop.is_set():
+                    target = max(0.01, self.min_interval)
+                    remaining = target - (time.monotonic() - t0)
+                    if remaining <= 0:
+                        break
+                    self._cond.wait(timeout=remaining)

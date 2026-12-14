@@ -98,6 +98,7 @@ class Quirks:
     time_axis: Literal["fullscreen", "samplerate"] = "fullscreen"  # dt = scale*12/fullscreen  vs  1/samplerate
     slope_keyword: Literal["EDGe", "SLOPe"] = "EDGe"             # manual text vs manual example
     paired_screen_bytes: bool = False  # Vendor HDS242 screen decoder duplicates each even byte
+    offset_div_round_bias: float = 0.0                           # Away-from-zero LSB guard for div->code truncation
     scale_includes_probe: bool = False                           # HEAD channel.scale is 1X-base (jar multiplies by probe)
 
 

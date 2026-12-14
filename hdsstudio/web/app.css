@@ -107,7 +107,7 @@ table.meas td small{display:block;color:var(--muted);font-size:11.5px;line-heigh
 .card.ch1.sel,.card.ch2.sel{border-left-width:3px}
 .rail .row label{width:62px}
 
-.conn.sim{border-color:var(--warn);color:var(--warn)}.conn.sim .dot{background:var(--warn);box-shadow:0 0 8px var(--warn)}.wm{display:none}
+.conn.sim{border-color:var(--warn);color:var(--warn)}.conn.sim .dot{background:var(--warn);box-shadow:0 0 8px var(--warn)}.conn.offline{border-color:var(--line);color:var(--text)}.conn.offline .dot{background:#60a5fa;box-shadow:0 0 8px #60a5fa}.wm{display:none}
 
 
 
@@ -276,6 +276,19 @@ html[lang=en] header .tabs button{padding:7px 9px}
 #dockGrip:before{content:'';display:block;margin:3px auto;width:44px;height:2px;background:var(--muted)}
 #dockCollapse{margin-left:auto;padding:3px 7px;font-size:11px}
 .dock-collapsed .dpane,.dock-collapsed #refBar{display:none!important}
+#ws-scope,#ws-scope.one-col{grid-template-columns:minmax(220px,1fr) 9px var(--rail-width,640px)}
+#ws-scope.rail-collapsed,#ws-scope.one-col.rail-collapsed{grid-template-columns:minmax(220px,1fr) 0px 32px}
+#ws-scope>#rail{grid-row:1/3;grid-column:3;min-width:0}
+#railGrip{grid-row:1/3;grid-column:2;width:9px;min-width:9px;background:var(--panel2);border-left:1px solid var(--line);cursor:ew-resize;touch-action:none;display:flex;align-items:center;justify-content:center;outline-offset:-2px}
+#railGrip:before{content:'';display:block;width:2px;height:44px;background:var(--muted)}
+#ws-scope.rail-collapsed #railGrip{display:none}
+#ws-scope.rail-narrow .chrow,#ws-scope.rail-narrow .row2{grid-template-columns:1fr}
+#railCollapse{padding:3px 7px;font-size:11px;flex:none}
+#ws-scope.rail-collapsed #rail{padding:6px 2px;overflow:hidden;align-items:center}
+#ws-scope.rail-collapsed #rail>.chrow,#ws-scope.rail-collapsed #rail>.row2,#ws-scope.rail-collapsed #rail>.pane-row>:not(#railCollapse){display:none!important}
+#ws-scope.rail-collapsed #rail>.pane-row{margin:0!important;flex-direction:column;align-items:center;width:100%}
+#ws-scope.rail-collapsed #railCollapse{writing-mode:vertical-rl;padding:10px 4px;letter-spacing:2px;margin:0}
+.view-frozen #rail #railCollapse,.playback-active #rail #railCollapse{pointer-events:auto;cursor:pointer;opacity:1}
 .dock{overflow:hidden;min-width:0}.dpane{min-width:0}
 #d-fft canvas{height:100%!important;min-height:90px}
 #scopeTimeline{display:flex;align-items:center;gap:6px;padding:3px 2px;margin-bottom:4px;min-height:28px;flex:none;font:11px var(--mono)}

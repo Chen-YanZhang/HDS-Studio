@@ -189,12 +189,35 @@ class RecordingLibrary:
             return out
 
     def append(self,rid: str,elapsed: float,payload: bytes) -> None:
-        with self.lock,self.db:
-            row=self.db.execute('SELECT frames,bytes FROM recordings WHERE id=?',(rid,)).fetchone()
-            if row is None:raise ValueError('Recording missing')
-            if row['frames']>=MAX_FRAMES or row['bytes']+len(payload)>MAX_BYTES:raise ValueError('Recording size limit reached')
-            self.db.execute('INSERT INTO frames VALUES(?,?,?,?)',(rid,row['frames'],elapsed,payload))
-            self.db.execute('UPDATE recordings SET frames=frames+1,bytes=bytes+? WHERE id=?',(len(payload),rid))
+        self.append_batch(rid, [(elapsed, payload)])
+
+    def append_batch(self, rid: str, items: list[tuple[float, bytes]]) -> tuple[int, int]:
+        """Insert a batch of frames in one transaction; commit valid prefix before raising on limit."""
+        if not items:
+            return 0, 0
+        rows_to_insert = []
+        added_bytes = 0
+        limit_hit = False
+        with self.lock:
+            with self.db:
+                row = self.db.execute('SELECT frames,bytes FROM recordings WHERE id=?', (rid,)).fetchone()
+                if row is None:
+                    raise ValueError('Recording missing')
+                cur_frames, cur_bytes = int(row['frames']), int(row['bytes'])
+                for elapsed, payload in items:
+                    if cur_frames >= MAX_FRAMES or cur_bytes + len(payload) > MAX_BYTES:
+                        limit_hit = True
+                        break
+                    rows_to_insert.append((rid, cur_frames, elapsed, payload))
+                    cur_frames += 1
+                    cur_bytes += len(payload)
+                    added_bytes += len(payload)
+                if rows_to_insert:
+                    self.db.executemany('INSERT INTO frames VALUES(?,?,?,?)', rows_to_insert)
+                    self.db.execute('UPDATE recordings SET frames=?,bytes=? WHERE id=?', (cur_frames, cur_bytes, rid))
+        if limit_hit:
+            raise ValueError('Recording size limit reached')
+        return len(rows_to_insert), added_bytes
 
     def finish(self,rid: str,state='complete',error='',dropped=0):
         with self.lock,self.db:self.db.execute('UPDATE recordings SET state=?,error=?,dropped=? WHERE id=?',(state,error,dropped,rid))
@@ -205,6 +228,26 @@ class RecordingLibrary:
             if row is None:raise ValueError('Frame not found')
             return bytes(row[0])
 
+    def frames_batch(self, rid: str, start: int = 0, count: int = 32) -> bytes:
+        """Pack up to 64 frames as u32 count | [u32 seq | u32 len | payload]*."""
+        if start < 0:
+            raise ValueError('Invalid frame start index')
+        count = max(1, min(64, int(count)))
+        with self.lock:
+            exists = self.db.execute('SELECT 1 FROM recordings WHERE id=?', (rid,)).fetchone()
+            if exists is None:
+                raise ValueError('Recording not found')
+            rows = self.db.execute(
+                'SELECT seq, payload FROM frames WHERE rid=? AND seq>=? AND seq<? ORDER BY seq',
+                (rid, start, start + count),
+            ).fetchall()
+        parts = [struct.pack('<I', len(rows))]
+        for row in rows:
+            payload = bytes(row['payload'])
+            parts.append(struct.pack('<II', int(row['seq']), len(payload)))
+            parts.append(payload)
+        return b''.join(parts)
+
     def rename(self,rid: str,name: str):
         with self.lock,self.db:
             self.info(rid);self.db.execute('UPDATE recordings SET name=? WHERE id=?',(clean_name(name),rid))
@@ -214,13 +257,45 @@ class RecordingLibrary:
             if self.info(rid)['state']=='recording':raise ValueError('Stop recording before deleting')
             self.db.execute('DELETE FROM recordings WHERE id=?',(rid,))
 
-    def export(self,rid: str) -> bytes:
+    def export_header(self, rid: str) -> dict:
         with self.lock:
-            info=self.info(rid)
-            if info['state']=='recording':raise ValueError('Stop recording before exporting')
-            frames=[{'elapsed':row[0],'data':base64.b64encode(row[1]).decode('ascii')} for row in self.db.execute('SELECT elapsed,payload FROM frames WHERE rid=? ORDER BY seq',(rid,))]
-        data={'format':FORMAT,'version':1,'name':info['name'],'source':info['source'],'device':info['device'],'interval':info['interval'],'frames':frames,'state':info['state'],'error':info['error'],'dropped':info['dropped']}
-        return json.dumps(data,ensure_ascii=False,allow_nan=False).encode('utf-8')
+            info = self.info(rid)
+            if info['state'] == 'recording':
+                raise ValueError('Stop recording before exporting')
+        return {
+            'format': FORMAT, 'version': 1, 'name': info['name'], 'source': info['source'],
+            'device': info['device'], 'interval': info['interval'],
+            'state': info['state'], 'error': info['error'], 'dropped': info['dropped'],
+        }
+
+    def export_chunks(self, rid: str, batch_size: int = 32):
+        header = self.export_header(rid)
+        prefix = json.dumps(header, ensure_ascii=False, allow_nan=False)[:-1] + ',"frames":['
+        yield prefix.encode('utf-8')
+        first = True
+        after_seq = -1
+        while True:
+            with self.lock:
+                rows = self.db.execute(
+                    'SELECT seq, elapsed, payload FROM frames WHERE rid=? AND seq>? ORDER BY seq LIMIT ?',
+                    (rid, after_seq, batch_size),
+                ).fetchall()
+            if not rows:
+                break
+            items = []
+            for row in rows:
+                after_seq = int(row['seq'])
+                entry = json.dumps(
+                    {'elapsed': row['elapsed'], 'data': base64.b64encode(row['payload']).decode('ascii')},
+                    ensure_ascii=False, allow_nan=False,
+                )
+                items.append(entry if first else ',' + entry)
+                first = False
+            yield ''.join(items).encode('utf-8')
+        yield b']}'
+
+    def export(self,rid: str) -> bytes:
+        return b''.join(self.export_chunks(rid))
 
     def import_data(self,raw: bytes) -> str:
         if len(raw)>MAX_IMPORT:raise ValueError('Import exceeds 48 MiB')
@@ -297,21 +372,44 @@ class Recorder:
     def _write(self):
         try:
             while True:
-                try:elapsed,payload=self.pending.get(timeout=.1)
+                try:
+                    first = self.pending.get(timeout=.1)
                 except queue.Empty:
                     with self.lock:
-                        if not self.active:break
+                        if not self.active:
+                            break
                     continue
+                batch = [first]
+                while len(batch) < 32:
+                    try:
+                        batch.append(self.pending.get_nowait())
+                    except queue.Empty:
+                        break
                 try:
-                    self.library.append(self.rid,elapsed,payload)
-                    with self.lock:self.written+=1;self.bytes+=len(payload)
-                finally:self.pending.task_done()
+                    added_frames, added_bytes = self.library.append_batch(self.rid, batch)
+                    with self.lock:
+                        self.written += added_frames
+                        self.bytes += added_bytes
+                finally:
+                    for _ in batch:
+                        self.pending.task_done()
         except Exception as e:
             log.exception('Recording writer stopped')
-            with self.lock:self.error=str(e);self.active=False
+            try:
+                info = self.library.info(self.rid)
+                with self.lock:
+                    self.written = int(info['frames'])
+                    self.bytes = int(info['bytes'])
+            except Exception:
+                pass
+            with self.lock:
+                self.error = str(e)
+                self.active = False
         finally:
-            try:self.library.finish(self.rid,'error' if self.error else 'complete',self.error,self.dropped)
-            except Exception:log.exception('Could not finalize recording metadata')
+            try:
+                self.library.finish(self.rid, 'error' if self.error else 'complete', self.error, self.dropped)
+            except Exception:
+                log.exception('Could not finalize recording metadata')
 
     def stop(self) -> dict:
         with self.lock:self.active=False;worker=self.writer

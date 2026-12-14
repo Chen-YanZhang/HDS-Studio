@@ -18,7 +18,7 @@ const dictionary = {
 'R1–R4 已满,请先删除一条;不会自动覆盖参考。':'R1–R4 are full. Delete a reference first; existing references will not be overwritten.',
 '后端未连接':'Backend not connected','后端断开,重连中...':'Backend disconnected; reconnecting...','正在连接后端...':'Connecting to backend...',
 '采集已停止 — 设备断开?重启后端':'Acquisition stopped. Check the device and restart the backend.',
-'已连接后端':'Backend connected','模拟器 SIMULATED':'SIMULATED','等待第一帧...':'Waiting for the first frame...','采集已停止':'Acquisition stopped','未连接后端':'Backend disconnected',
+'已连接后端':'Backend connected','模拟器 SIMULATED':'SIMULATED','模拟器运行中 (SIM)':'Simulated (SIM)','离线文件库':'Offline library','设备未连接':'Device disconnected','模拟已停止':'Simulator stopped','未连接':'Disconnected','等待第一帧...':'Waiting for the first frame...','采集已停止':'Acquisition stopped','未连接后端':'Backend disconnected',
 '打开光标并等待数据':'Enable cursors and wait for data','测量 / 源':'Measurement / source',
 '选中后拖动曲线或滚轮调整刻度':'Select, then drag the trace or scroll to change its scale',
 '独立刻度与偏移':'Independent scale and offset','显示/隐藏':'Show / hide','清除全部参考':'Clear all references',
